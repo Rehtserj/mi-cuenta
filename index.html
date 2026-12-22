@@ -195,7 +195,19 @@
   .evo .cero { stroke: var(--muted); stroke-dasharray: 3 3; opacity: .6; }
   .evo .rejilla { stroke: var(--line); }
   .evo .eje { fill: var(--muted); font-size: 11px; }
-  .evo .valor { fill: var(--ink); font-size: 13px; font-weight: 700; }
+  .evo .valor { fill: var(--ink); font-size: 13px; font-weight: 700; paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+  .evo .valor.otro { font-size: 11px; font-weight: 500; }
+  .evo .mes { fill: var(--muted); font-size: 10px; } .evo .mes.anio { font-weight: 700; }
+  .giro { position: fixed; inset: 0; z-index: 30; background: var(--card); container-type: size; overflow: hidden; }
+  .girado { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 4px;
+    padding: 12px calc(env(safe-area-inset-right) + 16px) 10px calc(env(safe-area-inset-left) + 16px); }
+  .girado .evo { flex: 1; min-height: 0; height: auto; margin: 0; } .girado .evo .mes { font-size: 12px; }
+  .cabgiro { display: flex; align-items: center; gap: 16px; } .cabgiro h3, .cabgiro .leyenda { margin: 0; }
+  .cabgiro .btn { flex: none; width: auto; margin-left: auto; padding: 8px 16px; }
+  @media (orientation: portrait) {
+    .girado { inset: 0 auto auto 100%; width: 100vh; height: 100vw; width: 100cqh; height: 100cqw; transform-origin: 0 0; transform: rotate(90deg);
+      padding: 12px calc(env(safe-area-inset-bottom) + 16px) 10px calc(env(safe-area-inset-top) + 16px); }
+  }
   .selanio { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
   .selanio select { width: auto; min-width: 110px; font-weight: 600; }
   section h2 { cursor: pointer; user-select: none; padding: 6px 0; }
@@ -950,7 +962,6 @@
     const meses = [...new Set(movsY.filter(m => clavePeriodo(m)[0] === 'M').map(m => m.fecha.slice(0, 7)))].sort();
     const bruto = l => l.reduce((s2, x) => s2 + (x.importe || 0), 0);   // sin redondear, para no arrastrar céntimos
     let acc = bruto(D.movs.filter(m => m.fecha.slice(0, 4) < Y)) + bruto(movsY.filter(m => clavePeriodo(m)[0] !== 'M'));
-    const inicio = r2(acc);
     const filas = meses.map(ym => {
       const ms = movsY.filter(m => clavePeriodo(m) === 'M:' + ym);
       const ing = suma(ms.filter(m => m.tipo === 'Ingreso')), gas = suma(ms.filter(m => m.tipo === 'Gasto'));
@@ -1005,48 +1016,90 @@
     main.appendChild(b2);
 
     // Evolución del ahorro acumulado
-    const puntos = [{ et: 'Inicio', v: inicio }].concat(filas.map(f => ({ et: f.et, v: f.acum })));
-    if (puntos.length > 1) {
-      const b4 = el('div', 'bloque');
+    const puntos = puntosEvolucion(Y);
+    if (filas.length && puntos.length > 1) {
+      const b4 = el('div', 'bloque evolucion');
       const ult = puntos[puntos.length - 1];
       b4.appendChild(el('h3', null, 'Evolución del ahorro'));
       b4.appendChild(el('div', 'leyenda', 'Acumulado a ' + ult.et + ': ' + eur(ult.v)));
-      const ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('class', 'evo');
-      b4.appendChild(svg); main.appendChild(b4);
-      const dibujar = () => {
-        const vs = puntos.map(p => p.v);
-        let paso = 250;
-        while ((Math.max(...vs) - Math.min(...vs)) / paso > 20) paso *= 2;
-        // El eje empieza cerca del valor más bajo (no siempre en 0) para que la línea se vea bien
-        const min = Math.floor(Math.min(...vs) / paso) * paso, max = Math.max(Math.ceil(Math.max(...vs) / paso) * paso, Math.floor(Math.min(...vs) / paso) * paso + paso);
-        const W = svg.clientWidth || 300, pl = 58, pr = 10, pt = 22, pb = 26;
-        const H = Math.max(220, pt + pb + Math.round((max - min) / paso) * 30);
-        svg.style.height = H + 'px';
-        svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.replaceChildren();
-        const x = i => pl + i * (W - pl - pr) / (puntos.length - 1);
-        const y = v => pt + (max - v) / ((max - min) || 1) * (H - pt - pb);
-        const add = (tag, at, txt) => { const e = document.createElementNS(ns, tag);
-          Object.entries(at).forEach(([k2, v2]) => e.setAttribute(k2, v2)); if (txt != null) e.textContent = txt; svg.appendChild(e); return e; };
-        for (let t = min; t <= max + paso / 2; t += paso) {
-          add('line', { x1: pl, x2: W - pr, y1: y(t), y2: y(t), class: t === 0 ? 'cero' : 'rejilla' });
-          add('text', { x: pl - 6, y: y(t) + 4, 'text-anchor': 'end', class: 'eje' }, Math.round(t).toLocaleString('es-ES') + ' €');
-        }
-        const dd = puntos.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.v).toFixed(1)).join(' ');
-        add('path', { d: dd + ' L' + x(puntos.length - 1) + ' ' + (H - pb) + ' L' + x(0) + ' ' + (H - pb) + ' Z', class: 'area' });
-        add('path', { d: dd, class: 'linea' });
-        const cada = Math.ceil(puntos.length / Math.max(2, Math.floor((W - pl) / 40)));
-        puntos.forEach((p, i) => {
-          add('circle', { cx: x(i), cy: y(p.v), r: i === puntos.length - 1 ? 4.5 : 3, class: 'punto' });
-          if (i % cada === 0 || i === puntos.length - 1)
-            add('text', { x: x(i), y: H - 8, 'text-anchor': i === 0 ? 'start' : (i === puntos.length - 1 ? 'end' : 'middle'), class: 'eje' }, p.et.replace(/ \d+$/, ''));
-        });
-        add('text', { x: x(puntos.length - 1), y: y(ult.v) - 9, 'text-anchor': 'end', class: 'valor' }, eur(ult.v));
-      };
-      requestAnimationFrame(dibujar);
-      if (window.ResizeObserver) { const obsEvo = new ResizeObserver(dibujar); obsEvo.observe(svg); }
+      const svg = document.createElementNS(SVG, 'svg'); svg.setAttribute('class', 'evo');
+      svg.addEventListener('click', () => verHorizontal(puntos));
+      const acc2 = el('div', 'acciones'); acc2.appendChild(boton('mini', 'Ver en horizontal', () => verHorizontal(puntos)));
+      b4.append(svg, acc2); main.appendChild(b4);
+      dibujarAlMedir(svg, puntos, false);
     }
   }
+
+  // ---- Gráfico de evolución
+  const SVG = 'http://www.w3.org/2000/svg';
+  // Los 13 últimos meses con movimientos hasta el final del año elegido (si hace falta, con meses del año anterior)
+  function puntosEvolucion(Y) {
+    const porMes = new Map();
+    D.movs.filter(m => m.fecha.slice(0, 4) <= Y).forEach(m => {
+      const k = esInicio(m) ? m.fecha.slice(0, 4) + '-00' : m.fecha.slice(0, 7);   // el Inicio va antes de enero
+      porMes.set(k, (porMes.get(k) || 0) + (m.importe || 0));
+    });
+    let acc = 0, antes = 0;
+    const puntos = [];
+    [...porMes.keys()].sort().forEach(k => {
+      if (!puntos.length) antes = acc;
+      acc += porMes.get(k);
+      if (k.slice(5) !== '00') puntos.push({ ym: k, et: etiquetaMes(k), v: r2(acc) });
+      else if (!puntos.length) antes = acc;
+    });
+    if (puntos.length && puntos.length < 13) puntos.unshift({ ym: '', et: 'Inicio', v: r2(antes) });
+    return puntos.slice(-13);
+  }
+  function dibujarAlMedir(svg, puntos, grande) {
+    const f = () => dibujarEvolucion(svg, puntos, grande);
+    requestAnimationFrame(f);
+    if (window.ResizeObserver) new ResizeObserver(f).observe(svg);
+  }
+  // grande: a pantalla completa, con el importe de cada mes; ocupa el alto que tenga el hueco
+  function dibujarEvolucion(svg, puntos, grande) {
+    const vs = puntos.map(p => p.v), menor = Math.min(...vs), mayor = Math.max(...vs), n = puntos.length - 1;
+    let paso = 250;
+    while ((mayor - menor) / paso > (grande ? 7 : 20)) paso *= 2;
+    // El eje empieza cerca del valor más bajo (no siempre en 0) para que la línea se vea bien
+    const min = Math.floor(menor / paso) * paso, max = Math.max(Math.ceil(mayor / paso) * paso, min + paso);
+    const W = svg.clientWidth || 300, pl = grande ? 80 : 46, borde = grande ? 28 : 4, pr = grande ? 26 : 12, pt = grande ? 26 : 22, pb = 36;
+    const H = grande ? (svg.clientHeight || 260) : Math.max(230, pt + pb + Math.round((max - min) / paso) * 30);
+    if (!grande) svg.style.height = H + 'px';
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.replaceChildren();
+    const x = i => pl + i * (W - pl - pr) / n;
+    const y = v => pt + (max - v) / (max - min) * (H - pt - pb);
+    const miles = v => Math.round(v).toLocaleString('es-ES', { useGrouping: 'always' });
+    const add = (tag, at, txt) => { const e = document.createElementNS(SVG, tag);
+      Object.entries(at).forEach(([k, v]) => e.setAttribute(k, v)); if (txt != null) e.textContent = txt; svg.appendChild(e); };
+    for (let t = min; t <= max + paso / 2; t += paso) {
+      add('line', { x1: pl - borde, x2: W - pr + 4, y1: y(t), y2: y(t), class: t === 0 ? 'cero' : 'rejilla' });
+      add('text', { x: pl - borde - 5, y: y(t) + 4, 'text-anchor': 'end', class: 'eje' }, miles(t));
+    }
+    const dd = puntos.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.v).toFixed(1)).join(' ');
+    add('path', { d: dd + ' L' + x(n) + ' ' + (H - pb) + ' L' + x(0) + ' ' + (H - pb) + ' Z', class: 'area' });
+    add('path', { d: dd, class: 'linea' });
+    puntos.forEach((p, i) => {
+      add('circle', { cx: x(i), cy: y(p.v), r: i === n ? 4.5 : 3, class: 'punto' });
+      // Todos los meses, y el año debajo del primero y de cada enero
+      add('text', { x: x(i), y: H - 20, 'text-anchor': 'middle', class: 'mes' }, p.et.replace(/ \d+$/, ''));
+      if (p.ym && (i === 0 || p.ym.slice(5) === '01' || !puntos[i - 1].ym)) add('text', { x: x(i), y: H - 6, 'text-anchor': 'middle', class: 'mes anio' }, grande ? p.ym.slice(0, 4) : p.ym.slice(2, 4));
+      if (grande) add('text', { x: x(i), y: y(p.v) - 11, 'text-anchor': 'middle', class: i === n ? 'valor' : 'valor otro' }, miles(p.v) + ' €');
+    });
+    if (!grande) add('text', { x: W - pr + 4, y: y(vs[n]) - 9, 'text-anchor': 'end', class: 'valor' }, eur(vs[n]));
+  }
+  // El gráfico a pantalla completa. Con el móvil en vertical se dibuja ya girado, para verlo con el giro automático bloqueado.
+  function verHorizontal(puntos) {
+    cerrarHorizontal();
+    const g = el('div', 'giro'), d = el('div', 'girado'), cab = el('div', 'cabgiro'), ult = puntos[puntos.length - 1];
+    g.setAttribute('role', 'dialog'); g.setAttribute('aria-label', 'Evolución del ahorro');
+    const svg = document.createElementNS(SVG, 'svg'); svg.setAttribute('class', 'evo');
+    const x = boton('btn sec', 'Cerrar', cerrarHorizontal);
+    cab.append(el('h3', null, 'Evolución del ahorro'), el('div', 'leyenda', ult.et + ': ' + eur(ult.v)), x);
+    d.append(cab, svg); g.appendChild(d); document.body.appendChild(g); x.focus();
+    dibujarAlMedir(svg, puntos, true);
+  }
+  function cerrarHorizontal() { const g = document.querySelector('.giro'); if (g) g.remove(); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarHorizontal(); });
 
   // Cuentas del cuadro. La principal es lo que queda al quitar del dinero total las demás cuentas y las deudas.
   function listaCuentas() {
