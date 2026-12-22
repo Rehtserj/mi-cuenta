@@ -939,9 +939,10 @@
      ['% ahorrado', ingA ? Math.round(ahoA / ingA * 100) + ' %' : '—', '']].forEach(([t, v, c]) => {
       const d = el('div'); d.append(el('div', 'k', t), el('div', 'v num ' + c, v)); k.appendChild(d);
     });
-    b1.appendChild(k); b1.appendChild(origenes(ingY, Y)); main.appendChild(b1);
+    b1.appendChild(k); b1.appendChild(origenes(ingY, Y));
 
     pintarCuadro(main);
+    main.appendChild(b1);
     pintarDeudas(main);
 
     // Barras mes a mes
