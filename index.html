@@ -67,6 +67,9 @@
   .vacio { color: var(--muted); font-size: 14px; padding: 4px 2px; }
   .pendientes { background: #fff4e0; color: #7a4a00; font-size: 13px; font-weight: 600; padding: 6px 12px; display: flex; align-items: center; justify-content: center; gap: 6px; }
   @media (prefers-color-scheme: dark) { .pendientes { background: #3a2a10; color: #f0c27a; } }
+  /* Mientras se envía a la hoja: un aviso pequeño que no mueve nada */
+  .pendientes.normal { position: fixed; left: 16px; bottom: calc(env(safe-area-inset-bottom) + 16px); z-index: 4; background: var(--card); color: var(--muted);
+    border: 1px solid var(--line); border-radius: 999px; font-weight: 500; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
   .barraAh { margin: 6px 0 6px; --c: #2f9e5b; --cl: #8fd3a8; }
   .barraAh.ba { --c: #e9a800; --cl: #ffdf80; } .barraAh.br { --c: #e0283a; --cl: #ff9aa4; }
   .c-bv { color: #2f9e5b; } .c-ba { color: #d99a00; } .c-br { color: #e0283a; }
@@ -291,8 +294,7 @@
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 
   function toast(msg) {
-    if (llamar.enCola && /^(Guardado|Borrado|Sumado)/.test(msg)) msg = 'Sin conexión: se enviará luego';
-    llamar.enCola = false;
+    if (!navigator.onLine && /^(Guardado|Borrado|Sumado)/.test(msg)) msg = 'Sin conexión: se enviará luego';
     const t = $('toast'); t.textContent = msg; t.style.display = 'block';
     clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 2600);
   }
@@ -338,13 +340,16 @@
     m.appendChild(b);
   }
 
-  // ============================================================ sin conexión: cola de pendientes
-  // Lo que se apunta sin conexión se guarda en el dispositivo y se envía a la hoja al volver internet.
-  // Mientras tanto la app lo muestra como si ya estuviera guardado.
+  // ============================================================ cola de pendientes
+  // Google tarda varios segundos en guardar y rehacer las pestañas. Para no esperar, todo lo que se apunta se guarda
+  // primero en el dispositivo, se ve al momento y se envía a la hoja por detrás (o al volver internet).
   let D0 = null;                // últimos datos recibidos de la hoja
   const ESCRITURA = ['guardarMovimiento', 'sumarAMovimiento', 'guardarBanco', 'guardarDeuda', 'borrar'];
-  const leerCola = () => { try { return JSON.parse(lsGet('micuenta.cola') || '[]'); } catch (e) { return []; } };
-  const guardarCola = c => lsSet('micuenta.cola', JSON.stringify(c));
+  let colaMem = '[]';           // por si el navegador no deja guardar datos
+  const leerCola = () => { try { return JSON.parse(lsGet('micuenta.cola') || colaMem); } catch (e) { return []; } };
+  const guardarCola = c => { colaMem = JSON.stringify(c); lsSet('micuenta.cola', colaMem); };
+  // Errores por los que un apunte no se podrá guardar nunca; con cualquier otro se vuelve a intentar
+  const esDefinitivo = e => /No encuentro|Falta el importe|Falta la fecha|Importe no válido|^No válido|Petición no válida/.test(String(e && e.message || e));
   const esDeRed = e => !navigator.onLine || /network|http 0|failed to fetch|load failed|conexi|timed? ?out|unreachable/i.test(String(e && e.message || e));
   // Guarda una copia de los datos en el dispositivo para poder abrir la app sin conexión
   function ponerD0(d) { D0 = d; try { localStorage.setItem('micuenta.datos', JSON.stringify(d)); } catch (e) {} return d; }
@@ -389,7 +394,11 @@
       if (a.id && i >= 0) d.movs[i] = reg; else if (!a.id) d.movs.push(reg);
     } else if (op.fn === 'sumarAMovimiento') {
       const m = d.movs.find(x => x.id === op.args[0]);
-      if (m) { m.importe += importeLocal(op.args[1], op.args[2]); m.pendiente = true; }
+      if (m) {
+        const v = importeLocal(op.args[1], op.args[2]);
+        m.formula = '=' + (m.formula ? m.formula.slice(1) : m.importe) + (v < 0 ? v : '+' + v);   // como lo deja la hoja
+        m.importe += v; m.pendiente = true;
+      }
     } else if (op.fn === 'guardarBanco' || op.fn === 'guardarDeuda') {
       const L = op.fn === 'guardarBanco' ? d.bancos : d.deudas;
       const imp = importeLocal(a.importe, a.crudo ? false : a.negativo);
@@ -408,46 +417,104 @@
     leerCola().forEach(op => { try { aplicarLocal(d, op); } catch (e) {} });
     return d;
   }
-  // Añade una operación a la cola; si toca un apunte que aún no se ha enviado, cambia ese apunte en la cola
+  const listaDe = (d, op) => op.fn === 'borrar' ? { mov: d.movs, banco: d.bancos, deuda: d.deudas }[op.args[0]]
+    : op.fn === 'guardarBanco' ? d.bancos : op.fn === 'guardarDeuda' ? d.deudas : d.movs;
+  const maxId = l => l.reduce((n, x) => Math.max(n, x.id), 0);
+  // ID del apunte que toca una operación (en un apunte nuevo, nada), y cómo cambiarlo
+  const idDe = op => op.fn === 'borrar' ? op.args[1] : op.fn === 'sumarAMovimiento' ? op.args[0] : op.args[0].id;
+  const ponerId = (op, id) => { if (op.fn === 'borrar') op.args[1] = id; else if (op.fn === 'sumarAMovimiento') op.args[0] = id; else op.args[0] = Object.assign({}, op.args[0], { id }); };
+  const enviados = {};          // ID provisional -> ID en la hoja, por si queda abierto un panel con el provisional
+
+  // Las mismas comprobaciones que hace la hoja, para avisar antes de cerrar el panel
+  function validar(fn, args) {
+    if (fn === 'borrar') return;
+    const t = String((fn === 'sumarAMovimiento' ? args[1] : args[0].importe) || '').replace(/€|\s/g, '');
+    if (!t) throw new Error('Falta el importe');
+    const n = (t.indexOf(',') >= 0 ? t.replace(/\.(?=\d{3}(\D|$))/g, '').replace(/,/g, '.') : t);
+    if (!/^[0-9.+\-*/()]+$/.test(n) || !isFinite(calcular(n))) throw new Error('Importe no válido: ' + t);
+    if (fn === 'guardarMovimiento' && !args[0].fecha) throw new Error('Falta la fecha');
+  }
+  // Añade una operación a la cola; si toca un apunte que aún no se ha empezado a enviar, cambia ese apunte en la cola
   function encolar(fn, args) {
-    const c = leerCola();
-    const idObj = fn === 'borrar' ? args[1] : fn === 'sumarAMovimiento' ? args[0] : (args[0] && args[0].id);
-    if (idObj && idObj < 0) {
-      const i = c.findIndex(o => o.tmp === idObj);
-      if (i < 0) throw new Error('Este apunte aún no se ha enviado: cámbialo cuando vuelva la conexión');
+    const c = leerCola(), op = { fn, args: args.slice() };
+    if (enviados[idDe(op)]) ponerId(op, enviados[idDe(op)]);
+    const id = idDe(op), i = id < 0 ? c.findIndex(o => o.tmp === id) : -1;
+    if (id < 0 && i < 0) throw new Error('Ese apunte ya no está');
+    if (i >= 0 && !c[i].desde) {
       if (fn === 'borrar') c.splice(i, 1);
       else if (fn === 'sumarAMovimiento') c[i].args[0].importe = '(' + c[i].args[0].importe + ')+(' + args[1] + ')';
       else c[i].args[0] = Object.assign({}, args[0], { id: null });
     } else {
-      const op = { fn, args };
-      if (!idObj && fn !== 'borrar' && fn !== 'sumarAMovimiento') op.tmp = nuevoTmp();
+      if (!id) op.tmp = nuevoTmp();
       c.push(op);
     }
-    guardarCola(c); llamar.enCola = true; pintarPendientes();
+    guardarCola(c); pintarPendientes();
   }
   async function llamar(fn, ...args) {
     if (!ESCRITURA.includes(fn)) return servidor(fn, ...args);
-    if (!navigator.onLine || leerCola().length) { encolar(fn, args); enviarCola(); return datosVista(); }
-    try { ponerD0(await servidor(fn, ...args)); return datosVista(); }
-    catch (e) { if (!esDeRed(e)) throw e; encolar(fn, args); return datosVista(); }
+    validar(fn, args); encolar(fn, args); enviarCola();
+    return datosVista();
   }
-  let enviando = false;
+  // Si un envío se cortó a medias (por ejemplo, al cerrar la app), mira en la hoja si llegó, para no apuntarlo dos veces.
+  // Devuelve null si no llegó, o el ID del apunte si llegó.
+  function yaEsta(d, op) {
+    const l = listaDe(d, op), igual = (a, b) => Math.abs(a - b) < 0.005, id = idDe(op);
+    if (op.fn === 'borrar') return l.some(x => x.id === id) ? null : id;
+    if (op.fn === 'sumarAMovimiento') { const m = l.find(x => x.id === id); return m && igual(m.importe, op.base + importeLocal(op.args[1], op.args[2])) ? id : null; }
+    if (id) return null;       // corregir dos veces lo mismo no cambia nada
+    const vacio = { movs: [], bancos: [], deudas: [], hoy: d.hoy };
+    aplicarLocal(vacio, op); const y = listaDe(vacio, op)[0];
+    const x = l.find(z => z.id > op.base && igual(z.importe, y.importe) &&
+      (op.fn === 'guardarMovimiento' ? ['fecha', 'tipo', 'cat', 'grupo', 'concepto'] : op.fn === 'guardarBanco' ? ['cuenta'] : ['concepto']).every(k => norm(z[k]) === norm(y[k])));
+    return x ? x.id : null;
+  }
+  const ESPERA = 20000;         // margen para que termine en Google un envío cortado, antes de comprobarlo
+  let enviando = false, atascado = false, escrituras = 0;
   async function enviarCola() {
-    if (enviando || !navigator.onLine || !leerCola().length) return;
-    enviando = true; let enviados = 0;
+    if (enviando || !D0 || !navigator.onLine || !leerCola().length) return;
+    enviando = true; atascado = false; pintarPendientes(); let cambios = false;
     try {
       for (let c = leerCola(); c.length; c = leerCola()) {
-        try { ponerD0(await servidor(c[0].fn, ...c[0].args)); enviados++; }
-        catch (e) {
-          if (esDeRed(e)) break;
-          toast('No se pudo guardar un apunte pendiente: ' + (e && e.message ? e.message : e));
+        const op = c[0]; let id = null, fallo = false;
+        try {
+          if (op.desde) {
+            const falta = op.desde + ESPERA - Date.now();
+            if (falta > 0) { setTimeout(enviarCola, falta + 100); atascado = true; break; }
+            const d = await servidor('getTodo'); id = yaEsta(d, op); ponerD0(d);
+          }
+          if (id === null) {
+            const l = listaDe(D0, op), previo = l.find(x => x.id === idDe(op));
+            op.base = op.fn === 'sumarAMovimiento' ? (previo ? previo.importe : 0) : maxId(l);
+            op.desde = Date.now();
+            const c1 = leerCola(); c1[0] = op; guardarCola(c1);
+            ponerD0(await servidor(op.fn, ...op.args));
+            id = maxId(listaDe(D0, op));
+          }
+          escrituras++;
+        } catch (e) {
+          if (!esDefinitivo(e)) { atascado = true; break; }
+          fallo = true;
+          toast('No se pudo guardar un apunte: ' + e.message);
         }
-        const r = leerCola(); r.shift(); guardarCola(r);
+        // Fuera de la cola; lo que se haya cambiado mientras tanto en ese apunte pasa a usar su ID de la hoja
+        let r = leerCola().slice(1);
+        if (op.tmp) {
+          if (fallo) r = r.filter(o => idDe(o) !== op.tmp);
+          else { enviados[op.tmp] = id; r.forEach(o => { if (idDe(o) === op.tmp) ponerId(o, id); }); }
+        }
+        guardarCola(r); cambios = true; pintarPendientes();
       }
     } finally {
       enviando = false; pintarPendientes();
-      if (enviados) { aplicar(datosVista()); if (!leerCola().length) toast('Pendientes enviados a la hoja'); }
+      if (cambios) refrescar();
     }
+  }
+  // Vuelve a pintar con lo que ha llegado de la hoja, sin quitar el cursor a quien esté escribiendo
+  function refrescar() {
+    if (document.body.classList.contains('config')) return;
+    const a = document.activeElement;
+    if (a && $('main').contains(a) && /INPUT|SELECT/.test(a.tagName)) { clearTimeout(refrescar.t); refrescar.t = setTimeout(refrescar, 1500); return; }
+    aplicar(datosVista());
   }
   const ICONO_SIN_RED = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
     '<path d="M2 8.8a15 15 0 0 1 4.2-2.6M10.7 5.1A15 15 0 0 1 22 8.8M5 12.5a10 10 0 0 1 3.4-2M15.6 10.6A10 10 0 0 1 19 12.5M8.5 16a5 5 0 0 1 7 0"/>' +
@@ -455,10 +522,13 @@
   function pintarPendientes() {
     const n = leerCola().length, b = $('pendientes');
     b.hidden = !n;
+    const normal = navigator.onLine && !atascado;
+    b.classList.toggle('normal', normal);
+    if (normal) { b.replaceChildren(el('span', null, 'Guardando en la hoja…')); return; }
     b.innerHTML = ICONO_SIN_RED;
     b.appendChild(el('span', null, n === 1 ? '1 pendiente de enviar' : n + ' pendientes de enviar'));
   }
-  window.addEventListener('online', enviarCola);
+  window.addEventListener('online', enviarCola); window.addEventListener('offline', pintarPendientes);
   setInterval(enviarCola, 30000);
   const error = e => toast('Error: ' + (e && e.message ? e.message : e));
 
@@ -507,7 +577,11 @@
         D0 = guardado; aplicar(datosVista());
       }
     }
-    try { ponerD0(await llamar('getTodo')); aplicar(datosVista()); enviarCola(); actualizarCompartida().catch(() => {}); }
+    try {
+      // Si mientras se leía se ha guardado algo, lo leído ya es viejo: vale lo que devuelva ese guardado
+      const n = escrituras, d = await llamar('getTodo');
+      if (!D0 || (n === escrituras && !enviando)) { ponerD0(d); if (document.body.classList.contains('config')) aplicar(datosVista()); else refrescar(); }
+      enviarCola(); actualizarCompartida().catch(() => {}); }
     catch (e) {
       if (D0 && esDeRed(e)) { toast('Sin conexión: ves lo último guardado'); return; }
       if (!$('main').querySelector('input[type=url]')) $('main').replaceChildren(el('div', 'aviso', 'Error: ' + e.message));
@@ -777,7 +851,7 @@
     const g = boton('btn pri', guardarTexto);
     g.onclick = async () => {
       g.disabled = true; const t = g.textContent; g.textContent = 'Guardando…';
-      try { const d = await accion(); if (d) { cerrar(); aplicar(d); toast('Guardado en la hoja'); } }
+      try { const d = await accion(); if (d) { cerrar(); aplicar(d); toast('Guardado'); } }
       catch (e) { error(e); }
       finally { g.disabled = false; g.textContent = t; }
     };
