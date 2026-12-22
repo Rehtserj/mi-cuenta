@@ -636,9 +636,9 @@
     // Resumen
     const r = el('div', 'resumen');
     r.appendChild(el('div', 'k', 'Ahorro en ' + nombrePeriodo(periodo)));
-    // Color según el % de los ingresos que queda como ahorro: verde ≥ 50 %, amarillo < 50 %, rojo < 6 %
+    // Color según el % de los ingresos que queda como ahorro: verde ≥ 40 %, amarillo < 40 %, rojo < 6 %
     const pct = tI > 0 ? ahorro / tI * 100 : 0;
-    const nivel = pct >= 50 ? 'bv' : pct >= 6 ? 'ba' : 'br';
+    const nivel = pct >= 40 ? 'bv' : pct >= 6 ? 'ba' : 'br';
     const gr = el('div', 'grande num ' + (tI > 0 ? 'c-' + nivel : (ahorro < 0 ? 'neg' : 'pos')), eur(ahorro));
     r.appendChild(gr);
     if (tI > 0) {
