@@ -352,7 +352,14 @@
   const esDefinitivo = e => /No encuentro|Falta el importe|Falta la fecha|Importe no válido|^No válido|Petición no válida/.test(String(e && e.message || e));
   const esDeRed = e => !navigator.onLine || /network|http 0|failed to fetch|load failed|conexi|timed? ?out|unreachable/i.test(String(e && e.message || e));
   // Guarda una copia de los datos en el dispositivo para poder abrir la app sin conexión
-  function ponerD0(d) { D0 = d; try { localStorage.setItem('micuenta.datos', JSON.stringify(d)); } catch (e) {} return d; }
+  function ponerD0(d) {
+    // Las sumas se calculan aquí: así salen bien aunque la celda dé error en la hoja (en español, con punto decimal)
+    [d.movs, d.bancos, d.deudas].forEach(l => l.forEach(x => {
+      if (!/^=[0-9.,+\-*/()\s]+$/.test(x.formula)) return;
+      const f = x.formula.replace(/,/g, '.'), v = calcular(f.slice(1).replace(/\s/g, ''));
+      if (isFinite(v)) { x.formula = f; x.importe = v; }
+    }));
+    D0 = d; try { localStorage.setItem('micuenta.datos', JSON.stringify(d)); } catch (e) {} return d; }
   let tmpSig = -1;
   const nuevoTmp = () => { const c = leerCola(); let t = Math.min(-1, ...c.map(o => o.tmp || 0)) - 1; return Math.min(t, tmpSig--); };
 
@@ -452,6 +459,10 @@
   }
   async function llamar(fn, ...args) {
     if (!ESCRITURA.includes(fn)) return servidor(fn, ...args);
+    // Un "+" suelto al final (botón + sin escribir nada después) no cuenta
+    const limpio = t => String(t == null ? '' : t).replace(/[+\s]+$/, '');
+    if (fn === 'sumarAMovimiento') args[1] = limpio(args[1]);
+    else if (fn !== 'borrar') args[0] = Object.assign({}, args[0], { importe: limpio(args[0].importe) });
     validar(fn, args); encolar(fn, args); enviarCola();
     return datosVista();
   }
@@ -480,7 +491,7 @@
           if (op.desde) {
             const falta = op.desde + ESPERA - Date.now();
             if (falta > 0) { setTimeout(enviarCola, falta + 100); atascado = true; break; }
-            const d = await servidor('getTodo'); id = yaEsta(d, op); ponerD0(d);
+            const d = ponerD0(await servidor('getTodo')); id = yaEsta(d, op);
           }
           if (id === null) {
             const l = listaDe(D0, op), previo = l.find(x => x.id === idDe(op));
@@ -574,7 +585,7 @@
       let guardado = null; try { guardado = JSON.parse(localStorage.getItem('micuenta.datos') || 'null'); } catch (e) {}
       if (guardado) {
         const h = new Date(); guardado.hoy = h.getFullYear() + '-' + String(h.getMonth() + 1).padStart(2, '0') + '-' + String(h.getDate()).padStart(2, '0');
-        D0 = guardado; aplicar(datosVista());
+        ponerD0(guardado); aplicar(datosVista());
       }
     }
     try {
