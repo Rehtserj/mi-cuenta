@@ -1,7 +1,7 @@
 // Guarda la app en el móvil para que se abra aunque no haya conexión.
 // En este mismo dominio puede haber otras apps: aquí solo se tocan las cachés que empiezan por PREFIJO.
 const PREFIJO = 'mi-cuenta-';
-const CACHE = PREFIJO + 'v10';
+const CACHE = PREFIJO + 'v12';
 const ARCHIVOS = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const INDEX = new URL('index.html', self.registration.scope).href;
 

@@ -288,7 +288,7 @@
   const titulo = t => String(t || '').replace(/(^|\s)\S/g, x => x.toUpperCase());
   const ddmm = f => f ? f.slice(8, 10) + '/' + f.slice(5, 7) : '';
   const etiquetaMes = ym => MESES[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(2, 4);
-  const esFormulaReal = f => !!f && !/^=-?\d+(\.\d+)?$/.test(f);
+  const esFormulaReal = f => !!f && !/^=-?\d+(\.\d+)?$/.test(f) && !comoSuma(f);
   const aTexto = v => String(Math.abs(r2(v))).replace('.', ',');
   const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
@@ -357,7 +357,7 @@
     [d.movs, d.bancos, d.deudas].forEach(l => l.forEach(x => {
       if (!/^=[0-9.,+\-*/()\s]+$/.test(x.formula)) return;
       const f = x.formula.replace(/,/g, '.'), v = calcular(f.slice(1).replace(/\s/g, ''));
-      if (isFinite(v)) { x.formula = f; x.importe = v; }
+      if (isFinite(v)) { if (Math.abs(x.importe - v) > 0.005) x.roto = true; x.formula = f; x.importe = v; }
     }));
     D0 = d; try { localStorage.setItem('micuenta.datos', JSON.stringify(d)); } catch (e) {} return d; }
   let tmpSig = -1;
@@ -378,6 +378,26 @@
     };
     const v = expr();
     return i === t.length ? v : NaN;
+  }
+  // Una suma de la hoja como se escribiría en la app: "=-(10.5+2)-1" se ve "10,5 + 2 + 1" y el signo va en los botones.
+  // Devuelve null si no es una suma normal; entonces se enseña la fórmula tal cual.
+  function comoSuma(formula) {
+    if (!/^=[0-9.,+\-*/()\s]+$/.test(formula || '')) return null;
+    const t = formula.slice(1).replace(/\s/g, '').replace(/,/g, '.'), total = calcular(t);
+    if (!isFinite(total)) return null;
+    const partes = (x, signo) => {
+      const out = []; let i = 0;
+      while (i < x.length) {
+        let g = signo, n = 0, a = '';
+        while (x[i] === '+' || x[i] === '-') { if (x[i] === '-') g = -g; i++; }
+        for (; i < x.length && (n || !/[+\-]/.test(x[i]) || /[*/]$/.test(a)); i++) { if (x[i] === '(') n++; if (x[i] === ')') n--; a += x[i]; }
+        if (/^\([^()]*(\([^()]*\)[^()]*)*\)$/.test(a) && isFinite(calcular(a.slice(1, -1)))) out.push(...partes(a.slice(1, -1), g));
+        else out.push([g, a]);
+      }
+      return out;
+    };
+    const texto = partes(t, total < 0 ? -1 : 1).map(([g, a], i) => (g < 0 ? (i ? ' - ' : '-') : i ? ' + ' : '') + a).join('');
+    return Math.abs(calcular(texto.replace(/\s/g, '')) - Math.abs(total)) < 0.005 ? texto.replace(/\./g, ',') : null;
   }
   // Importe escrito como en la hoja ("12,50", "10+5,20") a número
   function importeLocal(texto, negativo) {
@@ -479,6 +499,15 @@
       (op.fn === 'guardarMovimiento' ? ['fecha', 'tipo', 'cat', 'grupo', 'concepto'] : op.fn === 'guardarBanco' ? ['cuenta'] : ['concepto']).every(k => norm(z[k]) === norm(y[k])));
     return x ? x.id : null;
   }
+  // Cómo tiene que quedar el apunte de una operación (nada, si es borrar)
+  function loQueQueda(d, op) {
+    if (op.fn === 'borrar') return null;
+    const c = JSON.parse(JSON.stringify(d)); aplicarLocal(c, op);
+    const x = listaDe(c, op).find(z => z.id === (idDe(op) || op.tmp));
+    if (!x) return null;
+    delete x.pendiente; delete x.roto; delete x.formula; if (op.fn === 'guardarBanco') delete x.nota;
+    return x;
+  }
   const ESPERA = 20000;         // margen para que termine en Google un envío cortado, antes de comprobarlo
   let enviando = false, atascado = false, escrituras = 0;
   async function enviarCola() {
@@ -498,8 +527,17 @@
             op.base = op.fn === 'sumarAMovimiento' ? (previo ? previo.importe : 0) : maxId(l);
             op.desde = Date.now();
             const c1 = leerCola(); c1[0] = op; guardarCola(c1);
+            const bien = loQueQueda(D0, op);
             ponerD0(await servidor(op.fn, ...op.args));
-            id = maxId(listaDe(D0, op));
+            id = idDe(op) || maxId(listaDe(D0, op));
+            // Si la hoja no ha entendido la suma y el importe no es el que tocaba, se vuelve a enviar ya sumado
+            const hay = listaDe(D0, op).find(x => x.id === id);
+            if (bien && hay && (hay.roto || Math.abs(hay.importe - bien.importe) > 0.005)) {
+              const fn = op.fn === 'sumarAMovimiento' ? 'guardarMovimiento' : op.fn;
+              ponerD0(await servidor(fn, Object.assign({}, bien, { id, importe: aTexto(bien.importe), negativo: bien.importe < 0, crudo: false })));
+              const y = listaDe(D0, op).find(x => x.id === id);
+              if (!y || Math.abs(y.importe - bien.importe) > 0.005) toast('La hoja no ha guardado bien este importe: ' + eur(bien.importe));
+            }
           }
           escrituras++;
         } catch (e) {
@@ -627,7 +665,10 @@
     if (!anios.includes(anio)) anio = Number(anioHoy);
     sa.value = String(anio);
     sa.onchange = () => { anio = Number(sa.value); pintar(); };
-    pintar();
+    // Al volver a pintar, la página se queda donde estaba
+    const y = window.scrollY, m = $('main');
+    m.style.minHeight = m.offsetHeight + 'px'; pintar(); m.style.minHeight = '';
+    if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
   }
   function pintar() { if (!D) return; pintarFlechas(); vista === 'mes' ? pintarMes() : pintarAnio(); }
 
@@ -831,8 +872,26 @@
   }
 
   // ============================================================ paneles
-  function abrirPanel(nodos) { $('panel').replaceChildren(...nodos); document.body.classList.add('abierto'); }
-  function cerrar() { document.body.classList.remove('abierto'); }
+  let yPanel = 0;
+  function abrirPanel(nodos) {
+    if (!document.body.classList.contains('abierto')) yPanel = window.scrollY;
+    $('panel').replaceChildren(...nodos); document.body.classList.add('abierto');
+  }
+  function cerrar() {
+    if (!document.body.classList.contains('abierto')) return;
+    const a = document.activeElement;
+    if (a && $('panel').contains(a)) a.blur();      // si no, el iPhone baja la página buscando el campo ya cerrado
+    document.body.classList.remove('abierto');
+    dejarEn(yPanel);
+  }
+  // Deja la página a la altura y, también mientras se esconde el teclado (que en el iPhone la mueve), hasta que se toque
+  function dejarEn(y) {
+    clearInterval(dejarEn.t);
+    const poner = () => { if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y); };
+    poner(); let n = 0;
+    dejarEn.t = setInterval(() => { poner(); if (++n > 13) clearInterval(dejarEn.t); }, 60);
+  }
+  ['touchstart', 'pointerdown', 'wheel', 'keydown'].forEach(t => document.addEventListener(t, () => clearInterval(dejarEn.t), { passive: true, capture: true }));
   $('velo').onclick = cerrar;
 
   function campoImporte(valor) {
@@ -945,7 +1004,7 @@
     if (!m) { nodos.push(sug); pintarSug(esG ? selCat.estado.valor : selGrupo.estado.valor); }
     const crudo = m && esFormulaReal(m.formula);
     nodos.push(el('label', null, crudo ? 'Importe (fórmula, con su signo)' : 'Importe (€)'));
-    const imp = campoImporte(m ? (crudo ? m.formula.slice(1).replace(/\./g, ',') : aTexto(m.importe)) : '');
+    const imp = campoImporte(m ? (crudo ? m.formula.slice(1).replace(/\./g, ',') : comoSuma(m.formula) || aTexto(m.importe)) : '');
     nodos.push(imp.wrap);
     if (!crudo) {
       const neg = m ? m.importe < 0 : esG;
@@ -983,7 +1042,7 @@
       nodos.splice(nodos.length - 1, 0, fb);
     }
     abrirPanel(nodos);
-    setTimeout(() => (m || base.concepto ? imp.inp : concepto).focus(), 250);
+    setTimeout(() => (m || base.concepto ? imp.inp : concepto).focus({ preventScroll: true }), 250);
   }
 
   /** Panel sencillo de importe para cuentas y deudas. */
@@ -996,7 +1055,7 @@
     }
     const crudo = esFormulaReal(formula);
     nodos.push(el('label', null, crudo ? 'Importe (fórmula, con su signo)' : 'Importe (€)'));
-    const imp = campoImporte(crudo ? formula.slice(1).replace(/\./g, ',') : (valor == null ? '' : aTexto(valor)));
+    const imp = campoImporte(crudo ? formula.slice(1).replace(/\./g, ',') : (valor == null ? '' : comoSuma(formula) || aTexto(valor)));
     nodos.push(imp.wrap);
     let s = null;
     if (!crudo) { s = chipsUnoDe([[false, signos[0]], [true, signos[1]]], negativo); nodos.push(s.cont); }
@@ -1005,7 +1064,7 @@
       return guardar({ concepto: inpC ? inpC.value : undefined, importe: imp.inp.value, negativo: s ? s.estado.valor : false, crudo: crudo });
     }, borrar));
     abrirPanel(nodos);
-    setTimeout(() => (inpC && !concepto ? inpC : imp.inp).focus(), 250);
+    setTimeout(() => (inpC && !concepto ? inpC : imp.inp).focus({ preventScroll: true }), 250);
   }
   // Botón +: abre un pequeño menú con "+ Ingreso" y "+ Gasto"
   const menuFab = abierto => {
