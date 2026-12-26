@@ -408,6 +408,13 @@
     if (!isFinite(v)) return 0;
     return negativo && !/^-\d+(\.\d+)?$/.test(t) ? -v : v;
   }
+  // La suma tal como la guarda la hoja ("10,25+3" en negativo: "=-(10.25+3)"); nada si es un solo número
+  function formulaLocal(texto, negativo) {
+    let t = String(texto == null ? '' : texto).replace(/€|\s/g, '');
+    if (t.indexOf(',') >= 0) t = t.replace(/\.(?=\d{3}(\D|$))/g, '').replace(/,/g, '.');
+    if (/^-?\d+(\.\d+)?$/.test(t)) return '';
+    return negativo ? '=-(' + t + ')' : '=' + t;
+  }
   // Aplica una operación pendiente sobre una copia de los datos
   function aplicarLocal(d, op) {
     const [a] = op.args, hoyTxt = d.hoy;
@@ -416,7 +423,7 @@
       const tipo = a.tipo === 'Ingreso' ? 'Ingreso' : 'Gasto';
       const reg = { id: a.id || op.tmp, fecha: a.fecha, apartado: a.apartado || 'Mes', tipo, cat: tipo === 'Gasto' ? a.cat || '' : '',
         grupo: a.grupo || '', concepto: String(a.concepto || '').trim(),
-        importe: importeLocal(a.importe, a.crudo ? false : a.negativo), formula: '', pendiente: true };
+        importe: importeLocal(a.importe, a.crudo ? false : a.negativo), formula: formulaLocal(a.importe, a.crudo ? false : a.negativo), pendiente: true };
       const i = d.movs.findIndex(m => m.id === a.id);
       if (a.id && i >= 0) d.movs[i] = reg; else if (!a.id) d.movs.push(reg);
     } else if (op.fn === 'sumarAMovimiento') {
@@ -430,7 +437,7 @@
       const L = op.fn === 'guardarBanco' ? d.bancos : d.deudas;
       const imp = importeLocal(a.importe, a.crudo ? false : a.negativo);
       const i = L.findIndex(x => x.id === a.id);
-      const reg = Object.assign({}, i >= 0 ? L[i] : { fecha: hoyTxt, nota: '' }, { id: a.id || op.tmp, importe: imp, formula: '', pendiente: true },
+      const reg = Object.assign({}, i >= 0 ? L[i] : { fecha: hoyTxt, nota: '' }, { id: a.id || op.tmp, importe: imp, formula: formulaLocal(a.importe, a.crudo ? false : a.negativo), pendiente: true },
         op.fn === 'guardarBanco' ? { cuenta: a.cuenta } : { concepto: String(a.concepto || '').trim() });
       if (a.id && i >= 0) L[i] = reg; else if (!a.id) L.push(reg);
     } else if (op.fn === 'borrar') {
@@ -538,6 +545,8 @@
               const y = listaDe(D0, op).find(x => x.id === id);
               if (!y || Math.abs(y.importe - bien.importe) > 0.005) toast('La hoja no ha guardado bien este importe: ' + eur(bien.importe));
             }
+            const queda = bien && listaDe(D0, op).find(x => x.id === id);
+            if (queda && !queda.formula && op.fn !== 'sumarAMovimiento' && formulaLocal(op.args[0].importe)) toast('La hoja ha guardado el total, sin la suma');
           }
           escrituras++;
         } catch (e) {
