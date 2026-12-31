@@ -532,7 +532,7 @@
     return x;
   }
   const ESPERA = 45000;         // margen para que termine en Google un envío cortado, antes de comprobarlo (la hoja puede esperar 20 s su turno)
-  let enviando = false, atascado = false, motivo = '', explica = '', escrituras = 0;
+  let enviando = false, atascado = false, motivo = '', explica = '', escrituras = 0, empezo = 0, tardo = 0;   // empezo: cuándo salió lo que se está enviando; tardo: segundos del último envío
   // Si no hay respuesta, el navegador no dice por qué. Se mira si se llega a Google con una petición que no toca nada (doGet):
   // si llega, lo que falla es la hoja o su script; si no, es la red (por ejemplo, una wifi que bloquea script.google.com).
   async function llegaAGoogle() {
@@ -553,10 +553,10 @@
   }
   async function enviarCola() {
     if (enviando || !D0 || !navigator.onLine || !leerCola().length) return;
-    enviando = true; pintarPendientes(); let cambios = false;   // si estaba atascado, se sigue diciendo hasta que algo llegue
+    enviando = true; empezo = Date.now(); pintarPendientes(); let cambios = false;   // si estaba atascado, se sigue diciendo hasta que algo llegue
     try {
       for (let c = leerCola(); c.length; c = leerCola()) {
-        const op = c[0]; let id = null, fallo = false;
+        empezo = Date.now(); const op = c[0]; let id = null, fallo = false;
         try {
           if (op.desde) {
             const falta = op.desde + ESPERA - Date.now();
@@ -582,7 +582,7 @@
             const queda = bien && listaDe(D0, op).find(x => x.id === id);
             if (queda && !queda.formula && op.fn !== 'sumarAMovimiento' && formulaLocal(op.args[0].importe)) toast('La hoja ha guardado el total, sin la suma');
           }
-          escrituras++; atascado = false; motivo = explica = '';
+          tardo = Math.round((Date.now() - empezo) / 1000); escrituras++; atascado = false; motivo = explica = '';
         } catch (e) {
           if (!esDefinitivo(e)) { atascado = true; averiguar(e); break; }
           fallo = true;
@@ -617,12 +617,17 @@
     b.hidden = !n;
     const normal = navigator.onLine && !atascado;
     b.classList.toggle('normal', normal);
-    if (normal) { b.replaceChildren(el('span', null, 'Guardando en la hoja…')); return; }
+    if (normal) {
+      // Si va lento, cuántos quedan y cuánto lleva: así se ve si avanza
+      const s = enviando ? Math.round((Date.now() - empezo) / 1000) : 0;
+      b.replaceChildren(el('span', null, 'Guardando en la hoja…' + (n > 1 ? ' quedan ' + n : '') + (s >= 10 ? ' · ' + s + ' s' : ''))); return;
+    }
     b.innerHTML = ICONO_SIN_RED;
     b.appendChild(el('span', null, n === 1 ? '1 pendiente de enviar' : n + ' pendientes de enviar'));
     if (motivo) b.appendChild(el('span', null, '· ' + motivo));
     b.appendChild(el('span', null, '›'));
   }
+  setInterval(() => { if (enviando && !atascado) pintarPendientes(); }, 1000);
   // Lo que falta por enviar, en palabras
   function describir(op) {
     const [a] = op.args, id = idDe(op), x = id && D0 ? listaDe(D0, op).find(z => z.id === id) : null;
@@ -639,10 +644,10 @@
     b.append(boton('btn sec', 'Cerrar', cerrar), re);
     const cop = boton('mini', 'Copiar la lista', () => navigator.clipboard.writeText(lista.concat(explica).join('\n')).then(() => toast('Copiada'), () => toast('No se ha podido copiar')));
     cop.style.marginTop = '14px';
-    abrirPanel([el('h3', null, 'Pendientes de enviar'), el('div', 'res', explica || 'Aún no se han podido enviar a la hoja.'), l,
+    abrirPanel([el('h3', null, 'Pendientes de enviar'), el('div', 'res', (explica || (atascado ? 'Aún no se han podido enviar a la hoja.' : 'Se están enviando a la hoja, de uno en uno.')) + (tardo ? ' El último que se guardó tardó ' + tardo + ' s.' : '')), l,
       el('div', 'ayuda', 'Están guardados en este móvil y se envían solos en cuanto se pueda. No los vuelvas a apuntar.'), b, cop]);
   }
-  $('pendientes').onclick = () => { if (!$('pendientes').classList.contains('normal')) panelPendientes(); };
+  $('pendientes').onclick = panelPendientes;
   window.addEventListener('online', enviarCola); window.addEventListener('offline', pintarPendientes);
   setInterval(enviarCola, 30000);
   const error = e => toast('Error: ' + (e && e.message ? e.message : e));
