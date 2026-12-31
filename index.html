@@ -313,13 +313,14 @@
     if (!cfg) return Promise.reject(new Error('Falta configurar la app'));
     const peticion = { desde: Date.now(), corte: new AbortController() }; enCurso.add(peticion);
     return fetch(cfg.url, { method: 'POST', body: JSON.stringify({ pin: cfg.pin, fn: fn, args: args }), signal: peticion.corte.signal })
-      .then(r => r.json())
+      .then(r => r.text())
+      .then(t => { try { return JSON.parse(t); } catch (e) { return { ok: false, error: 'Google ha contestado con una página de error' }; } })
       .catch(e => { throw peticion.corte.signal.aborted ? new Error('la hoja no contesta (conexión cortada)') : e; })
       .finally(() => enCurso.delete(peticion))
       .then(j => {
         if (j.ok) return j.r;
         if (/PIN incorrecto|Falta poner el PIN/.test(j.error)) { lsSet('micuenta.cfg', JSON.stringify(Object.assign({}, cfg, { pin: '' }))); pantallaConfig(j.error); }
-        throw new Error(j.error);
+        throw Object.assign(new Error(j.error), { hoja: true });   // ha contestado Google: no es la conexión, diga lo que diga el texto
       });
   }
   // Primera vez en cada móvil: enlace /exec y PIN (o un enlace de invitación con #url=...&pin=...)
@@ -359,7 +360,7 @@
   const guardarCola = c => { colaMem = JSON.stringify(c); lsSet('micuenta.cola', colaMem); };
   // Errores por los que un apunte no se podrá guardar nunca; con cualquier otro se vuelve a intentar
   const esDefinitivo = e => /No encuentro|Falta el importe|Falta la fecha|Importe no válido|^No válido|Petición no válida/.test(String(e && e.message || e));
-  const esDeRed = e => !navigator.onLine || /network|http 0|failed to fetch|load failed|conexi|timed? ?out|unreachable/i.test(String(e && e.message || e));
+  const esDeRed = e => !navigator.onLine || !(e && e.hoja) && /network|http 0|failed to fetch|load failed|conexi|timed? ?out|unreachable/i.test(String(e && e.message || e));
   // Guarda una copia de los datos en el dispositivo para poder abrir la app sin conexión
   function ponerD0(d) {
     // Las sumas se calculan aquí: así salen bien aunque la celda dé error en la hoja (en español, con punto decimal)
@@ -530,8 +531,26 @@
     delete x.pendiente; delete x.roto; delete x.formula; if (op.fn === 'guardarBanco') delete x.nota;
     return x;
   }
-  const ESPERA = 20000;         // margen para que termine en Google un envío cortado, antes de comprobarlo
-  let enviando = false, atascado = false, motivo = '', escrituras = 0;
+  const ESPERA = 45000;         // margen para que termine en Google un envío cortado, antes de comprobarlo (la hoja puede esperar 20 s su turno)
+  let enviando = false, atascado = false, motivo = '', explica = '', escrituras = 0;
+  // Si no hay respuesta, el navegador no dice por qué. Se mira si se llega a Google con una petición que no toca nada (doGet):
+  // si llega, lo que falla es la hoja o su script; si no, es la red (por ejemplo, una wifi que bloquea script.google.com).
+  async function llegaAGoogle() {
+    const corte = new AbortController(), t = setTimeout(() => corte.abort(), 15000);
+    try { await fetch(leerCfg().url, { mode: 'no-cors', cache: 'no-store', signal: corte.signal }); return true; }
+    catch (e) { return false; } finally { clearTimeout(t); }
+  }
+  async function averiguar(e) {
+    const txt = String(e && e.message || e).slice(0, 200);
+    let m, x;
+    if (!navigator.onLine) { m = ''; x = 'El móvil no tiene conexión.'; }
+    else if (!esDeRed(e)) { m = txt.slice(0, 80); x = 'La hoja ha contestado con este error: ' + txt; }
+    else if (EN_GOOGLE) { m = ''; x = txt; }
+    else if (/conexión cortada/.test(txt)) { m = 'la hoja tarda demasiado'; x = 'La hoja no ha contestado a tiempo.'; }
+    else if (await llegaAGoogle()) { m = 'falla la hoja'; x = 'Hay conexión con Google, pero la hoja no contesta bien (' + txt + ').'; }
+    else { m = 'esta red no llega a Google'; x = 'Desde esta red no se llega a Google (' + txt + '). Prueba con otra wifi o con los datos móviles.'; }
+    if (atascado) { motivo = m; explica = x; pintarPendientes(); }
+  }
   async function enviarCola() {
     if (enviando || !D0 || !navigator.onLine || !leerCola().length) return;
     enviando = true; pintarPendientes(); let cambios = false;   // si estaba atascado, se sigue diciendo hasta que algo llegue
@@ -563,9 +582,9 @@
             const queda = bien && listaDe(D0, op).find(x => x.id === id);
             if (queda && !queda.formula && op.fn !== 'sumarAMovimiento' && formulaLocal(op.args[0].importe)) toast('La hoja ha guardado el total, sin la suma');
           }
-          escrituras++; atascado = false; motivo = '';
+          escrituras++; atascado = false; motivo = explica = '';
         } catch (e) {
-          if (!esDefinitivo(e)) { atascado = true; motivo = esDeRed(e) ? '' : String(e && e.message || e).slice(0, 80); break; }
+          if (!esDefinitivo(e)) { atascado = true; averiguar(e); break; }
           fallo = true;
           toast('No se pudo guardar un apunte: ' + e.message);
         }
@@ -575,7 +594,7 @@
           if (fallo) r = r.filter(o => idDe(o) !== op.tmp);
           else { enviados[op.tmp] = id; r.forEach(o => { if (idDe(o) === op.tmp) ponerId(o, id); }); }
         }
-        if (!r.length) { atascado = false; motivo = ''; }
+        if (!r.length) { atascado = false; motivo = explica = ''; }
         guardarCola(r); cambios = true; pintarPendientes();
       }
     } finally {
@@ -602,7 +621,28 @@
     b.innerHTML = ICONO_SIN_RED;
     b.appendChild(el('span', null, n === 1 ? '1 pendiente de enviar' : n + ' pendientes de enviar'));
     if (motivo) b.appendChild(el('span', null, '· ' + motivo));
+    b.appendChild(el('span', null, '›'));
   }
+  // Lo que falta por enviar, en palabras
+  function describir(op) {
+    const [a] = op.args, id = idDe(op), x = id && D0 ? listaDe(D0, op).find(z => z.id === id) : null;
+    const nombre = o => o ? o.concepto || o.cuenta || o.grupo || o.cat || '' : '';
+    if (op.fn === 'borrar') return 'Borrar: ' + (x ? nombre(x) + ' ' + eur(x.importe) : 'un apunte');
+    if (op.fn === 'sumarAMovimiento') return 'Sumar a ' + (nombre(x) || 'un apunte') + ': ' + eur(importeLocal(op.args[1], op.args[2]));
+    return (id ? 'Corregir: ' : '') + [nombre(a), eur(importeLocal(a.importe, a.crudo ? false : a.negativo)), ddmm(a.fecha)].filter(Boolean).join(' · ');
+  }
+  function panelPendientes() {
+    const c = leerCola(); if (!c.length) return;
+    const lista = c.map(describir), l = el('div', 'lista2'), b = el('div', 'botones');
+    lista.forEach(t => { const d = el('div'); d.appendChild(el('span', null, t)); l.appendChild(d); });
+    const re = boton('btn pri', 'Reintentar', () => { cerrar(); toast('Enviando…'); enviarCola(); });
+    b.append(boton('btn sec', 'Cerrar', cerrar), re);
+    const cop = boton('mini', 'Copiar la lista', () => navigator.clipboard.writeText(lista.concat(explica).join('\n')).then(() => toast('Copiada'), () => toast('No se ha podido copiar')));
+    cop.style.marginTop = '14px';
+    abrirPanel([el('h3', null, 'Pendientes de enviar'), el('div', 'res', explica || 'Aún no se han podido enviar a la hoja.'), l,
+      el('div', 'ayuda', 'Están guardados en este móvil y se envían solos en cuanto se pueda. No los vuelvas a apuntar.'), b, cop]);
+  }
+  $('pendientes').onclick = () => { if (!$('pendientes').classList.contains('normal')) panelPendientes(); };
   window.addEventListener('online', enviarCola); window.addEventListener('offline', pintarPendientes);
   setInterval(enviarCola, 30000);
   const error = e => toast('Error: ' + (e && e.message ? e.message : e));
@@ -658,7 +698,7 @@
       if (!D0 || (n === escrituras && !enviando)) { ponerD0(d); if (document.body.classList.contains('config')) aplicar(datosVista()); else refrescar(); }
       enviarCola(); actualizarCompartida().catch(() => {}); }
     catch (e) {
-      if (D0 && esDeRed(e)) { toast('Sin conexión: ves lo último guardado'); return; }
+      if (D0 && !document.body.classList.contains('config')) { toast((navigator.onLine ? 'No se ha podido leer la hoja' : 'Sin conexión') + ': ves lo último guardado'); return; }
       if (!$('main').querySelector('input[type=url]')) $('main').replaceChildren(el('div', 'aviso', 'Error: ' + e.message));
     }
   }
